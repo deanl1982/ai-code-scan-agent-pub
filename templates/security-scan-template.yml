@@ -1,0 +1,368 @@
+# ---------------------------------------------------------------------------
+# templates/security-scan-template.yml
+#
+# Reusable Azure DevOps pipeline template for security scanning.
+#
+# This template is designed to be included in any repository's pipeline
+# to automatically scan pull requests for security vulnerabilities.
+#
+# The agent runs natively inside Azure AI Foundry — this template
+# installs the Python SDK and calls the scan CLI directly.
+#
+# Usage in your azure-pipelines.yml:
+#
+#   resources:
+#     repositories:
+#       - repository: security-scan
+#         type: git
+#         name: YourProject/ai-code-scan-agent
+#
+#   stages:
+#     - template: templates/security-scan-template.yml@security-scan
+#       parameters:
+#         serviceConnection: 'my-azure-service-connection'
+#         projectEndpoint: $(PROJECT_ENDPOINT)
+#         agentName: $(AGENT_NAME)
+#         severityGate: 'High'
+#
+# ---------------------------------------------------------------------------
+
+parameters:
+  # Required: Azure service connection name (for AzureCLI task)
+  - name: serviceConnection
+    type: string
+    displayName: 'Azure service connection name'
+
+  # Required: Azure AI Foundry project endpoint
+  - name: projectEndpoint
+    type: string
+    displayName: 'Foundry project endpoint URL'
+
+  # Required: The Foundry agent name
+  - name: agentName
+    type: string
+    displayName: 'Foundry agent name'
+
+  # Optional: Minimum severity to block the pipeline
+  - name: severityGate
+    type: string
+    default: 'High'
+    displayName: 'Severity gate threshold'
+    values:
+      - Critical
+      - High
+      - Medium
+      - Low
+
+  # Optional: Maximum file size to scan (in KB)
+  - name: maxFileSizeKB
+    type: number
+    default: 500
+    displayName: 'Maximum file size to scan (KB)'
+
+  # Optional: Azure DevOps PAT for PR operations
+  - name: azureDevOpsPAT
+    type: string
+    default: ''
+    displayName: 'Azure DevOps PAT for PR comments'
+
+  # Optional: Azure DevOps area path for work item creation (team board)
+  - name: azureDevOpsAreaPath
+    type: string
+    default: ''
+    displayName: 'Area path for work items (e.g. Project\\Team)'
+
+  # Optional: Whether to create a fix PR with automated code fixes
+  - name: createFixPR
+    type: boolean
+    default: true
+    displayName: 'Create fix PR with automated code fixes'
+
+  # Optional: File extensions to include in the scan
+  - name: includeExtensions
+    type: string
+    default: '.py,.js,.ts,.jsx,.tsx,.java,.cs,.go,.rb,.php,.rs,.c,.cpp,.h,.hpp'
+    displayName: 'File extensions to include (comma-separated)'
+
+  # Optional: Paths to exclude from the scan
+  - name: excludePaths
+    type: string
+    default: 'node_modules/,vendor/,.git/,dist/,build/,__pycache__/,.venv/'
+    displayName: 'Paths to exclude (comma-separated)'
+
+  # Optional: Pool to run on
+  - name: pool
+    type: string
+    default: 'ubuntu-latest'
+    displayName: 'Agent pool'
+
+  # Optional: Python version
+  - name: pythonVersion
+    type: string
+    default: '3.12'
+    displayName: 'Python version'
+
+stages:
+  - stage: SecurityScan
+    displayName: 'Security Scan'
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+    jobs:
+      - job: ScanCode
+        displayName: 'AI Security Code Scan'
+        pool:
+          vmImage: ${{ parameters.pool }}
+        timeoutInMinutes: 15
+        steps:
+          # Step 1: Checkout both repositories
+          - checkout: self
+            fetchDepth: 0
+            persistCredentials: true
+            displayName: 'Checkout repository'
+
+          - checkout: security-scan
+            displayName: 'Checkout agent code'
+
+          # Step 2: Install Python and agent dependencies
+          - task: UsePythonVersion@0
+            displayName: 'Set up Python ${{ parameters.pythonVersion }}'
+            inputs:
+              versionSpec: '${{ parameters.pythonVersion }}'
+
+          - script: |
+              python -m pip install --upgrade pip
+              pip install azure-ai-projects azure-identity pydantic
+            displayName: 'Install scan dependencies'
+
+          # Step 3: Collect changed files from the PR
+          - task: PowerShell@2
+            displayName: 'Collect changed files'
+            name: collectFiles
+            inputs:
+              targetType: inline
+              pwsh: true
+              script: |
+                # In multi-checkout, self repo is in a subfolder named after the repo
+                $repoDir = Join-Path "$(Pipeline.Workspace)" "s" "$(Build.Repository.Name)"
+                Write-Host "Repository directory: $repoDir"
+                Set-Location $repoDir
+                Write-Host "Working directory: $(Get-Location)"
+
+                # Skip scan if the latest commit on the PR source branch is from Security Scan Bot.
+                # In PR validation builds, HEAD is the merge commit (refs/pull/N/merge), so we
+                # must check the source branch tip instead.
+                $sourceBranchRef = "$(System.PullRequest.SourceBranch)" -replace "refs/heads/", ""
+                git fetch origin "$sourceBranchRef" 2>&1 | Write-Host
+                $lastAuthor = git log -1 --format='%ae' FETCH_HEAD
+                Write-Host "Source branch ($sourceBranchRef) latest commit author: $lastAuthor"
+                if ($lastAuthor -eq "security-scan@pipeline.local") {
+                    Write-Host "Latest commit is from Security Scan Bot — skipping scan to avoid loop."
+                    Write-Host "##vso[task.setvariable variable=skipScan;isOutput=true]true"
+                    exit 0
+                }
+
+                $targetBranch = "$(System.PullRequest.TargetBranch)" -replace "refs/heads/", ""
+
+                # Fetch target branch into a proper remote-tracking ref
+                git fetch origin "${targetBranch}:refs/remotes/origin/${targetBranch}" 2>&1 | Write-Host
+
+                Write-Host "Comparing HEAD against origin/$targetBranch"
+                $changedFiles = git diff --name-only "origin/$targetBranch" HEAD
+
+                # If all changed files are only in .security-reports/, skip scan (report-only commit)
+                $nonReportFiles = $changedFiles | Where-Object { $_ -notlike ".security-reports/*" }
+                if ($changedFiles -and -not $nonReportFiles) {
+                    Write-Host "All changes are in .security-reports/ — skipping scan to avoid loop."
+                    Write-Host "##vso[task.setvariable variable=skipScan;isOutput=true]true"
+                    exit 0
+                }
+
+                Write-Host "Changed files in PR:"
+                $changedFiles | ForEach-Object { Write-Host "  $_" }
+
+                $extensions = "${{ parameters.includeExtensions }}" -split ","
+                $excludePaths = "${{ parameters.excludePaths }}" -split ","
+
+                $filesToScan = @()
+                foreach ($file in $changedFiles) {
+                    if (-not (Test-Path $file)) { continue }
+                    $ext = [System.IO.Path]::GetExtension($file)
+                    if ($ext -notin $extensions) { continue }
+
+                    $excluded = $false
+                    foreach ($excludePath in $excludePaths) {
+                        if ($file -like "*$excludePath*") { $excluded = $true; break }
+                    }
+                    if ($excluded) { continue }
+
+                    $fileSize = (Get-Item $file).Length / 1KB
+                    if ($fileSize -gt ${{ parameters.maxFileSizeKB }}) { continue }
+
+                    $filesToScan += $file
+                }
+
+                Write-Host "Files to scan: $($filesToScan.Count)"
+
+                if ($filesToScan.Count -eq 0) {
+                    Write-Host "No scannable files found — skipping scan."
+                    Write-Host "##vso[task.setvariable variable=skipScan;isOutput=true]true"
+                    exit 0
+                }
+
+                Write-Host "##vso[task.setvariable variable=skipScan;isOutput=true]false"
+
+                # Build the JSON payload with file contents
+                $files = @()
+                foreach ($file in $filesToScan) {
+                    $content = Get-Content -Raw $file
+                    $files += @{
+                        path = $file
+                        content = $content
+                    }
+                }
+
+                $payload = @{
+                    scan_id = "$(Build.BuildId)-$(System.PullRequest.PullRequestId)"
+                    repository_name = "$(Build.Repository.Name)"
+                    project_name = "$(System.TeamProject)"
+                    pull_request_id = [int]"$(System.PullRequest.PullRequestId)"
+                    source_branch = "$(System.PullRequest.SourceBranch)"
+                    target_branch = "$(System.PullRequest.TargetBranch)"
+                    severity_gate = "${{ parameters.severityGate }}"
+                    files = $files
+                } | ConvertTo-Json -Depth 10 -Compress
+
+                $payload | Out-File -FilePath "$(Agent.TempDirectory)/scan-request.json" -Encoding UTF8
+
+          # Step 4: Run the scan via the Foundry agent CLI
+          - task: AzureCLI@2
+            displayName: 'Run security scan'
+            name: runScan
+            condition: ne(variables['collectFiles.skipScan'], 'true')
+            inputs:
+              azureSubscription: '${{ parameters.serviceConnection }}'
+              scriptType: bash
+              scriptLocation: inlineScript
+              # Run from the agent repo directory so python -m src.agent.main works
+              workingDirectory: '$(Pipeline.Workspace)/s/ai-code-scan-agent'
+              inlineScript: |
+                set -uo pipefail
+
+                # Install agent dependencies
+                pip install -r requirements.txt --quiet
+
+                export AZURE_AI_PROJECT_ENDPOINT="${{ parameters.projectEndpoint }}"
+                export AGENT_NAME="${{ parameters.agentName }}"
+                export SEVERITY_GATE="${{ parameters.severityGate }}"
+                export AZURE_DEVOPS_ORG_URL="$(System.CollectionUri)"
+                export AZURE_DEVOPS_PAT="${{ parameters.azureDevOpsPAT }}"
+                export AZURE_DEVOPS_AREA_PATH="${{ parameters.azureDevOpsAreaPath }}"
+                export CREATE_FIX_PR="${{ parameters.createFixPR }}"
+
+                echo "Running security scan..."
+                python -m src.agent.main \
+                  --request "$(Agent.TempDirectory)/scan-request.json" \
+                  --output "$(Build.ArtifactStagingDirectory)/SECURITY_AUDIT.md" \
+                  --json-output "$(Build.ArtifactStagingDirectory)/scan-response.json" \
+                  || true
+
+                # Parse the output
+                if [ -f "$(Build.ArtifactStagingDirectory)/scan-response.json" ]; then
+                  GATE_PASSED=$(python -c "import json; r=json.load(open('$(Build.ArtifactStagingDirectory)/scan-response.json')); print(str(r.get('gate_passed', False)).lower())")
+                  TOTAL=$(python -c "import json; r=json.load(open('$(Build.ArtifactStagingDirectory)/scan-response.json')); print(r.get('severity_counts', {}).get('total', 0))")
+
+                  echo "##vso[task.setvariable variable=gatePassed;isOutput=true]$GATE_PASSED"
+                  echo "##vso[task.setvariable variable=totalFindings;isOutput=true]$TOTAL"
+                  echo ""
+                  echo "===== SCAN RESULTS ====="
+                  echo "Total findings: $TOTAL"
+                  echo "Gate passed: $GATE_PASSED"
+                  echo "========================"
+                else
+                  echo "##vso[task.setvariable variable=gatePassed;isOutput=true]false"
+                  echo "##vso[task.logissue type=error]Scan failed — no response file generated"
+                fi
+
+          # Step 5: Publish scan artifacts
+          - task: PublishBuildArtifacts@1
+            displayName: 'Publish scan report'
+            condition: |
+              and(
+                ne(variables['collectFiles.skipScan'], 'true'),
+                succeededOrFailed()
+              )
+            inputs:
+              PathtoPublish: '$(Build.ArtifactStagingDirectory)'
+              ArtifactName: 'SecurityScanReport'
+              publishLocation: 'Container'
+
+          # Step 5b: Commit reports into the scanned repo
+          - task: PowerShell@2
+            displayName: 'Commit reports to repo'
+            condition: |
+              and(
+                ne(variables['collectFiles.skipScan'], 'true'),
+                succeededOrFailed()
+              )
+            inputs:
+              targetType: inline
+              pwsh: true
+              script: |
+                $repoDir = Join-Path "$(Pipeline.Workspace)" "s" "$(Build.Repository.Name)"
+                Set-Location $repoDir
+
+                $reportDir = ".security-reports"
+                if (-not (Test-Path $reportDir)) {
+                    New-Item -ItemType Directory -Path $reportDir | Out-Null
+                }
+
+                $auditSrc = "$(Build.ArtifactStagingDirectory)/SECURITY_AUDIT.md"
+                $jsonSrc  = "$(Build.ArtifactStagingDirectory)/scan-response.json"
+
+                if (Test-Path $auditSrc) {
+                    Copy-Item $auditSrc -Destination "$reportDir/SECURITY_AUDIT.md" -Force
+                    Write-Host "Copied SECURITY_AUDIT.md"
+                }
+                if (Test-Path $jsonSrc) {
+                    Copy-Item $jsonSrc -Destination "$reportDir/scan-response.json" -Force
+                    Write-Host "Copied scan-response.json"
+                }
+
+                # Ensure .security-reports is in .gitignore-free zone
+                git add "$reportDir/*"
+
+                $status = git status --porcelain "$reportDir"
+                if (-not $status) {
+                    Write-Host "No report changes to commit."
+                    exit 0
+                }
+
+                $sourceBranch = "$(System.PullRequest.SourceBranch)" -replace "refs/heads/", ""
+                git config user.email "security-scan@pipeline.local"
+                git config user.name "Security Scan Bot"
+                git checkout $sourceBranch 2>&1 | Write-Host
+                git add "$reportDir/*"
+                git commit -m "chore: update security scan reports [skip ci]" 2>&1 | Write-Host
+                git push origin $sourceBranch 2>&1 | Write-Host
+                Write-Host "Reports committed to $sourceBranch in .security-reports/"
+
+          # Step 6: Enforce the severity gate
+          - task: PowerShell@2
+            displayName: 'Enforce severity gate'
+            condition: ne(variables['collectFiles.skipScan'], 'true')
+            inputs:
+              targetType: inline
+              pwsh: true
+              script: |
+                $gatePassed = "$(runScan.gatePassed)"
+
+                if ($gatePassed -eq "true") {
+                    Write-Host "Security gate PASSED — no blocking vulnerabilities found."
+                } else {
+                    Write-Host "Security gate FAILED — blocking vulnerabilities found."
+                    Write-Host ""
+                    Write-Host "The scan detected vulnerabilities at or above the '${{ parameters.severityGate }}' threshold."
+                    Write-Host "Review the SecurityScanReport artifact for details."
+                    Write-Host ""
+                    Write-Host "##vso[task.logissue type=error]Security gate FAILED — blocking vulnerabilities detected."
+                    exit 1
+                }

@@ -1,0 +1,38 @@
+# ---------------------------------------------------------------------------
+# .foundry/agent-metadata.yaml — Foundry Workspace Metadata
+#
+# Stores the project endpoint, ACR registry, and evaluation configuration
+# for the AI Code Scan Agent. Updated by infra/deploy.sh after provisioning.
+# ---------------------------------------------------------------------------
+
+defaultEnvironment: dev
+
+environments:
+  dev:
+    # AI Foundry project endpoint — set after running infra/deploy.sh
+    projectEndpoint: ""
+
+    # Agent name as deployed in Foundry
+    agentName: ai-code-scan-agent
+
+    # Azure Container Registry for hosting agent images
+    azureContainerRegistry: ""
+
+    # Evaluation suites for testing the agent
+    evaluationSuites:
+      - name: security-scan-smoke
+        tags:
+          tier: smoke
+        dataset: .foundry/datasets/smoke-test.jsonl
+        evaluators:
+          - relevance
+          - task_adherence
+
+      - name: security-scan-regression
+        tags:
+          tier: regression
+        dataset: .foundry/datasets/regression-test.jsonl
+        evaluators:
+          - relevance
+          - task_adherence
+          - intent_resolution

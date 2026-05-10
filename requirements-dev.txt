@@ -1,0 +1,21 @@
+# ---------------------------------------------------------------------------
+# Development and testing dependencies for the AI Code Scan Agent
+#
+# Install with: pip install -r requirements-dev.txt
+# ---------------------------------------------------------------------------
+
+# Testing framework
+pytest>=8.3.0
+pytest-asyncio>=0.25.0
+pytest-mock>=3.14.0
+pytest-cov>=6.0.0
+pytest-timeout>=2.3.0
+
+# HTTP mocking for Azure DevOps client tests
+respx>=0.22.0
+
+# Linting and formatting
+ruff>=0.8.0
+
+# Type checking
+mypy>=1.14.0

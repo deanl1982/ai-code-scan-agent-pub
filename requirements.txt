@@ -1,0 +1,25 @@
+# ---------------------------------------------------------------------------
+# Python dependencies for the AI Code Scan Agent
+#
+# Install with: pip install -r requirements.txt
+# For development/testing: pip install -r requirements.txt -r requirements-dev.txt
+# ---------------------------------------------------------------------------
+
+# Azure AI SDKs — for calling GPT-5.1-Codex via Foundry
+azure-ai-projects>=1.0.0b7
+azure-ai-inference>=1.0.0b9
+azure-identity>=1.21.0
+
+# Web server — aiohttp for the agent's HTTP API (Foundry responses protocol)
+aiohttp>=3.11.0
+
+# Data validation — Pydantic for request/response schemas
+pydantic>=2.10.0
+
+# HTTP client — httpx for Azure DevOps REST API calls (async-capable)
+httpx>=0.28.0
+
+# Application Insights — telemetry and tracing
+opentelemetry-api>=1.29.0
+opentelemetry-sdk>=1.29.0
+azure-monitor-opentelemetry>=1.6.0

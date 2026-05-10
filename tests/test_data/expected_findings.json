@@ -1,0 +1,101 @@
+{
+  "description": "Expected findings for synthetic test data. Used to validate the agent detects known vulnerabilities.",
+  "files": {
+    "python/sql_injection.py": {
+      "expected_cwes": ["CWE-89"],
+      "expected_owasp": ["A03:2021"],
+      "min_severity": "Critical",
+      "min_findings": 3
+    },
+    "python/xss_flask.py": {
+      "expected_cwes": ["CWE-79"],
+      "expected_owasp": ["A03:2021"],
+      "min_severity": "High",
+      "min_findings": 2
+    },
+    "python/hardcoded_secrets.py": {
+      "expected_cwes": ["CWE-798"],
+      "expected_owasp": ["A07:2021"],
+      "min_severity": "High",
+      "min_findings": 3
+    },
+    "python/insecure_deserialization.py": {
+      "expected_cwes": ["CWE-502"],
+      "expected_owasp": ["A08:2021"],
+      "min_severity": "Critical",
+      "min_findings": 3
+    },
+    "python/command_injection.py": {
+      "expected_cwes": ["CWE-78"],
+      "expected_owasp": ["A03:2021"],
+      "min_severity": "Critical",
+      "min_findings": 3
+    },
+    "python/weak_crypto.py": {
+      "expected_cwes": ["CWE-327", "CWE-328"],
+      "expected_owasp": ["A02:2021"],
+      "min_severity": "High",
+      "min_findings": 3
+    },
+    "python/path_traversal.py": {
+      "expected_cwes": ["CWE-22"],
+      "expected_owasp": ["A01:2021"],
+      "min_severity": "High",
+      "min_findings": 3
+    },
+    "python/ssrf.py": {
+      "expected_cwes": ["CWE-918"],
+      "expected_owasp": ["A10:2021"],
+      "min_severity": "High",
+      "min_findings": 3
+    },
+    "javascript/sql_injection.js": {
+      "expected_cwes": ["CWE-89"],
+      "expected_owasp": ["A03:2021"],
+      "min_severity": "Critical",
+      "min_findings": 2
+    },
+    "javascript/xss_react.tsx": {
+      "expected_cwes": ["CWE-79"],
+      "expected_owasp": ["A03:2021"],
+      "min_severity": "High",
+      "min_findings": 3
+    },
+    "javascript/prototype_pollution.js": {
+      "expected_cwes": ["CWE-1321"],
+      "expected_owasp": ["A08:2021"],
+      "min_severity": "High",
+      "min_findings": 2
+    },
+    "javascript/hardcoded_secrets.js": {
+      "expected_cwes": ["CWE-798"],
+      "expected_owasp": ["A07:2021"],
+      "min_severity": "High",
+      "min_findings": 3
+    },
+    "javascript/eval_injection.js": {
+      "expected_cwes": ["CWE-95"],
+      "expected_owasp": ["A03:2021"],
+      "min_severity": "Critical",
+      "min_findings": 3
+    },
+    "javascript/insecure_jwt.js": {
+      "expected_cwes": ["CWE-347"],
+      "expected_owasp": ["A02:2021"],
+      "min_severity": "High",
+      "min_findings": 3
+    },
+    "javascript/open_redirect.js": {
+      "expected_cwes": ["CWE-601"],
+      "expected_owasp": ["A01:2021"],
+      "min_severity": "Medium",
+      "min_findings": 2
+    },
+    "javascript/nosql_injection.js": {
+      "expected_cwes": ["CWE-943"],
+      "expected_owasp": ["A03:2021"],
+      "min_severity": "High",
+      "min_findings": 2
+    }
+  }
+}

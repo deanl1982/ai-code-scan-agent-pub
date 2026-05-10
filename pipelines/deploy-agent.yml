@@ -1,0 +1,148 @@
+# ---------------------------------------------------------------------------
+# pipelines/deploy-agent.yml
+#
+# CI/CD pipeline for deploying the AI Code Scan Agent to Azure AI Foundry.
+#
+# This pipeline:
+#   1. Runs unit tests and linting
+#   2. Creates/updates the Foundry-native agent with security audit instructions
+#
+# No container build needed — the agent runs natively inside Foundry.
+#
+# Trigger: On push to main branch (code changes only, not docs)
+# ---------------------------------------------------------------------------
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - src/**
+      - requirements.txt
+    exclude:
+      - docs/**
+      - '*.md'
+      - tests/**
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - src/**
+      - requirements.txt
+
+variables:
+  # AI Foundry project endpoint
+  - name: projectEndpoint
+    value: ''  # Set in pipeline variables
+
+  # Model deployment name
+  - name: modelDeploymentName
+    value: 'gpt-5.1-codex'
+
+  # Python version
+  - name: pythonVersion
+    value: '3.12'
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+stages:
+  # ===========================================================================
+  # Stage 1: Test and Lint
+  # ===========================================================================
+  - stage: Test
+    displayName: 'Test & Lint'
+    jobs:
+      - job: TestAndLint
+        displayName: 'Run tests and linting'
+        steps:
+          - task: UsePythonVersion@0
+            displayName: 'Set up Python $(pythonVersion)'
+            inputs:
+              versionSpec: '$(pythonVersion)'
+
+          - script: |
+              python -m pip install --upgrade pip
+              pip install -r requirements.txt -r requirements-dev.txt
+            displayName: 'Install dependencies'
+
+          - script: |
+              python -m ruff check src/ tests/
+            displayName: 'Lint with ruff'
+            continueOnError: false
+
+          - script: |
+              python -m pytest tests/unit/ \
+                --junitxml=$(Build.ArtifactStagingDirectory)/test-results.xml \
+                --cov=src \
+                --cov-report=xml:$(Build.ArtifactStagingDirectory)/coverage.xml \
+                --cov-report=term \
+                -v
+            displayName: 'Run unit tests'
+
+          - task: PublishTestResults@2
+            displayName: 'Publish test results'
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: '$(Build.ArtifactStagingDirectory)/test-results.xml'
+              testRunTitle: 'Unit Tests'
+
+          - task: PublishCodeCoverageResults@2
+            displayName: 'Publish code coverage'
+            condition: succeededOrFailed()
+            inputs:
+              summaryFileLocation: '$(Build.ArtifactStagingDirectory)/coverage.xml'
+
+  # ===========================================================================
+  # Stage 2: Deploy Agent to Foundry
+  # ===========================================================================
+  - stage: Deploy
+    displayName: 'Deploy to Foundry'
+    dependsOn: Test
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: DeployAgent
+        displayName: 'Create/Update Foundry agent'
+        environment: 'production'
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: UsePythonVersion@0
+                  displayName: 'Set up Python $(pythonVersion)'
+                  inputs:
+                    versionSpec: '$(pythonVersion)'
+
+                - script: |
+                    python -m pip install --upgrade pip
+                    pip install -r requirements.txt
+                  displayName: 'Install dependencies'
+
+                - task: AzureCLI@2
+                  displayName: 'Create/Update Foundry agent'
+                  inputs:
+                    azureSubscription: 'azure-service-connection'
+                    scriptType: bash
+                    scriptLocation: inlineScript
+                    inlineScript: |
+                      set -euo pipefail
+
+                      export AZURE_AI_PROJECT_ENDPOINT="$(projectEndpoint)"
+                      export MODEL_DEPLOYMENT_NAME="$(modelDeploymentName)"
+
+                      echo "Creating/updating Foundry agent..."
+                      python -m src.agent.setup_agent --update
+
+                      echo ""
+                      echo "===== Deployment Complete ====="
+                      echo "Agent: ai-code-scan-agent"
+                      echo "Project: $(projectEndpoint)"
+                      echo "Model: $(modelDeploymentName)"
+                      echo "==============================="

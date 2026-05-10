@@ -1,0 +1,92 @@
+# ---------------------------------------------------------------------------
+# examples/azure-pipelines.yml
+#
+# Example Azure DevOps pipeline that integrates the AI Code Scan Agent
+# into a consumer repository's CI/CD workflow.
+#
+# Copy this file to your repository's root as azure-pipelines.yml (or
+# include it in your existing pipeline) to enable automated security
+# scanning on every pull request.
+#
+# Prerequisites:
+#   1. The AI Code Scan Agent is deployed and accessible at AGENT_ENDPOINT
+#   2. This repository has a reference to the ai-code-scan-agent repo
+#   3. AGENT_ENDPOINT is set as a pipeline variable or in a variable group
+# ---------------------------------------------------------------------------
+
+# Trigger on PRs to main
+trigger:
+  - main
+
+pr:
+  branches:
+    include:
+      - main
+      - develop
+      - release/*
+
+# Reference the ai-code-scan-agent repository for the reusable template
+resources:
+  repositories:
+    - repository: security-scan
+      type: git
+      name: YourProject/ai-code-scan-agent  # Update with your project/repo name
+      ref: refs/heads/main
+
+# Use a variable group or set these directly
+variables:
+  - name: AGENT_ENDPOINT
+    value: ''  # Set in pipeline variables or variable group
+
+# Your regular build stages go here
+stages:
+  # Regular build/test stage
+  - stage: Build
+    displayName: '🔨 Build & Test'
+    jobs:
+      - job: Build
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - checkout: self
+          # ... your existing build steps ...
+          - script: echo "Build completed"
+            displayName: 'Build application'
+
+  # Security scan stage — uses the reusable template
+  - stage: SecurityScan
+    displayName: '🔒 Security Scan'
+    dependsOn: []  # Run in parallel with Build
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+
+    # Include the security scan template from the shared repository
+    jobs: []
+
+  # Use the template as a stage
+  - template: templates/security-scan-template.yml@security-scan
+    parameters:
+      agentEndpoint: $(AGENT_ENDPOINT)
+      severityGate: 'high'
+      createFixPR: true
+      includeExtensions: '.py,.js,.ts,.jsx,.tsx,.java,.cs,.go'
+      excludePaths: 'node_modules/,vendor/,.git/,dist/,build/'
+
+  # Deploy stage — only runs if both Build and SecurityScan pass
+  - stage: Deploy
+    displayName: '🚀 Deploy'
+    dependsOn:
+      - Build
+      - SecurityScan
+    condition: |
+      and(
+        succeeded('Build'),
+        succeeded('SecurityScan'),
+        eq(variables['Build.SourceBranch'], 'refs/heads/main')
+      )
+    jobs:
+      - job: Deploy
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - script: echo "Deploying application..."
+            displayName: 'Deploy'
